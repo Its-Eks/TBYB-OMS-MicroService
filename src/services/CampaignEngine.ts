@@ -1,0 +1,354 @@
+import { Pool } from 'pg';
+import axios from 'axios';
+import { TrialCustomer, TrialStatus } from '../models/TrialCustomer.ts';
+import { CampaignExecution, CampaignDay, CampaignStatus } from '../models/Campaign.ts';
+import { logger } from '../utils/logger.ts';
+import { connectMongo, getCampaignDays } from '../config/mongo.ts';
+import { EmailService } from './EmailService.ts';
+
+export interface CampaignConfig {
+  day: CampaignDay;
+  name: string;
+  channels: string[];
+  templateId: string;
+}
+
+export class CampaignEngine {
+  private trialCustomer: TrialCustomer;
+  private campaignExecution: CampaignExecution;
+  private omsBackendUrl: string;
+  
+  private campaigns: CampaignConfig[] = [];
+  private emailService = new EmailService();
+
+  constructor(db: Pool) {
+    this.trialCustomer = new TrialCustomer(db);
+    this.campaignExecution = new CampaignExecution(db);
+    this.omsBackendUrl = process.env.OMS_BACKEND_URL || 'http://localhost:3000';
+    // campaigns will be loaded dynamically from Mongo campaignDays
+  }
+
+  async executeCampaignsForDay(campaignDay: CampaignDay): Promise<void> {
+    try {
+      logger.info(`Executing campaigns for day ${campaignDay}`);
+
+      const targetDate = new Date();
+      targetDate.setDate(targetDate.getDate() - campaignDay);
+
+      const startOfDay = new Date(targetDate);
+      startOfDay.setHours(0, 0, 0, 0);
+      
+      const endOfDay = new Date(targetDate);
+      endOfDay.setHours(23, 59, 59, 999);
+
+      const eligibleTrials = await this.getEligibleTrialsForCampaign(campaignDay, startOfDay, endOfDay);
+
+      // Ensure campaign configuration exists even if executeDailyCampaigns wasn't called
+      let campaign = this.campaigns.find(c => c.day === campaignDay);
+      if (!campaign) {
+        const templateId = campaignDay === 7 ? 'trial_day7_checkin' : campaignDay === 14 ? 'trial_day14_value' : campaignDay === 21 ? 'trial_day21_decision' : 'trial_day28_final';
+        campaign = { day: campaignDay, name: `Day ${campaignDay} Campaign`, channels: ['email'], templateId } as CampaignConfig;
+        logger.warn(`Campaign config was empty; built default config for day ${campaignDay}`);
+      }
+
+      logger.info(`Eligible trials for day ${campaignDay}: ${eligibleTrials.length}`);
+      if (eligibleTrials.length > 0) {
+        const sample = eligibleTrials.slice(0, 5).map((t: any) => ({ id: t.id, email: t.email, status: t.status, days_remaining: t.days_remaining }));
+        logger.info(`Sample recipients for day ${campaignDay}: ${JSON.stringify(sample)}`);
+      }
+
+      let successCount = 0;
+      let failureCount = 0;
+
+      for (const trial of eligibleTrials) {
+        try {
+          await this.executeCampaign(trial, campaign);
+          successCount++;
+        } catch (error) {
+          logger.error(`Failed to execute campaign for trial ${trial.id}:`, error);
+          failureCount++;
+        }
+      }
+
+      logger.info(`Campaign execution completed for day ${campaignDay}: ${successCount} successful, ${failureCount} failed`);
+    } catch (error) {
+      logger.error(`Failed to execute campaigns for day ${campaignDay}:`, error);
+      throw error;
+    }
+  }
+
+  async executeDailyCampaigns(): Promise<void> {
+    logger.info('Starting daily campaign execution');
+
+    try {
+      // Load days from Mongo settings; default [7,14,21,28]
+      const days = await getCampaignDays();
+      // Build dynamic campaign configs per day
+      this.campaigns = days.map((d) => ({
+        day: d as any,
+        name: `Day ${d} Campaign`,
+        channels: ['email'],
+        templateId: d === 7 ? 'trial_day7_checkin' : d === 14 ? 'trial_day14_value' : d === 21 ? 'trial_day21_decision' : 'trial_day28_final'
+      }));
+
+      for (const d of days) {
+        await this.executeCampaignsForDay(d as any);
+      }
+
+      logger.info('Daily campaign execution completed');
+    } catch (error) {
+      logger.error('Daily campaign execution failed:', error);
+      throw error;
+    }
+  }
+
+  private async getEligibleTrialsForCampaign(
+    campaignDay: CampaignDay, 
+    startOfDay: Date, 
+    endOfDay: Date
+  ): Promise<any[]> {
+    const testMode = String(process.env.CAMPAIGN_TEST_MODE || 'false') === 'true';
+    let result;
+    if (testMode) {
+      // In test mode, treat campaign "days" as minutes since start
+      const query = `
+        SELECT * FROM trial_customers
+        WHERE (EXTRACT(EPOCH FROM (NOW() - trial_start_date)) / 60) >= $1
+          AND status IN ($2, $3)
+          AND id NOT IN (
+            SELECT trial_customer_id FROM campaign_executions
+            WHERE campaign_day = $4 AND status IN ($5, $6)
+          )
+        ORDER BY trial_start_date ASC`;
+      result = await this.trialCustomer['db'].query(query, [
+        campaignDay, // interpreted as minutes
+        TrialStatus.ACTIVE,
+        TrialStatus.EXPIRING,
+        campaignDay,
+        CampaignStatus.SENT,
+        CampaignStatus.SKIPPED
+      ]);
+    } else {
+      // Real mode: trials started N days ago
+      const query = `
+        SELECT * FROM trial_customers 
+        WHERE trial_start_date BETWEEN $1 AND $2
+          AND status IN ($3, $4)
+          AND id NOT IN (
+            SELECT trial_customer_id 
+            FROM campaign_executions 
+            WHERE campaign_day = $5 AND status IN ($6, $7)
+          )
+        ORDER BY trial_start_date ASC`;
+      result = await this.trialCustomer['db'].query(query, [
+        startOfDay,
+        endOfDay,
+        TrialStatus.ACTIVE,
+        TrialStatus.EXPIRING,
+        campaignDay,
+        CampaignStatus.SENT,
+        CampaignStatus.SKIPPED
+      ]);
+    }
+
+    return result.rows;
+  }
+
+  private async executeCampaign(trial: any, campaign: CampaignConfig): Promise<void> {
+    try {
+      const content = this.buildCampaignContent(trial, campaign);
+
+      const executionData: CreateCampaignExecutionData = {
+        trialCustomerId: trial.id,
+        campaignDay: campaign.day,
+        campaignName: campaign.name,
+        channels: campaign.channels,
+        content
+      };
+
+      const execution = await this.campaignExecution.create(executionData);
+
+      // Prefer direct SMTP email using template from Mongo
+      await this.sendEmailFromTemplate(trial, campaign, content);
+
+      await this.campaignExecution.markAsSent(execution.id);
+
+      logger.info(`Campaign executed: ${campaign.name} for trial ${trial.id}`);
+    } catch (error) {
+      logger.error(`Campaign execution failed for trial ${trial.id}:`, error);
+      
+      // Find and mark the execution as failed
+      const executions = await this.campaignExecution.findByTrialCustomerId(trial.id);
+      const failedExecution = executions.find(e => e.campaignDay === campaign.day);
+      
+      if (failedExecution) {
+        await this.campaignExecution.markAsFailed(
+          failedExecution.id, 
+          (error as Error).message
+        );
+      }
+      
+      throw error;
+    }
+  }
+
+  private buildCampaignContent(trial: any, campaign: CampaignConfig): Record<string, unknown> {
+    const urgency = trial.days_remaining <= 3 ? 'HIGH' : 'MEDIUM';
+    
+    return {
+      subject: this.getSubjectLine(campaign.day, trial.days_remaining),
+      urgency,
+      personalization: {
+        name: trial.metadata?.name || 'Valued Customer',
+        daysRemaining: trial.days_remaining,
+        engagementLevel: trial.engagement_level,
+        usageStats: {
+          dataUsed: trial.total_data_usage_gb,
+          loginCount: trial.login_count
+        }
+      },
+      conversionUrl: `https://portal.isp.com/convert/${trial.id}`
+    };
+  }
+
+  private getSubjectLine(day: number, daysRemaining: number): string {
+    const subjects: Record<number, string> = {
+      7: '🎉 Welcome! Let\'s get you started',
+      14: '📊 You\'re doing great! Here\'s what you\'ve achieved',
+      21: '⚡ Special offer inside - Don\'t miss out!',
+      28: `⏰ Only ${daysRemaining} days left - Continue your journey`
+    };
+    
+    return subjects[day] || 'Your trial update';
+  }
+
+  private async sendCampaignNotification(
+    trial: any, 
+    campaign: CampaignConfig, 
+    content: Record<string, unknown>,
+    executionId: string
+  ): Promise<void> {
+    try {
+      const notificationData = {
+        executionId,
+        trialCustomerId: trial.id,
+        customerId: trial.customer_id,
+        email: trial.email,
+        phone: trial.phone,
+        channels: campaign.channels,
+        templateId: campaign.templateId,
+        data: content
+      };
+
+      await axios.post(`${this.omsBackendUrl}/notifications/send`, notificationData, {
+        timeout: 10000,
+        headers: { 'Content-Type': 'application/json' }
+      });
+
+      logger.info(`Campaign notification sent for execution ${executionId}`);
+    } catch (error) {
+      logger.error(`Failed to send campaign notification for execution ${executionId}:`, error);
+      throw error;
+    }
+  }
+
+  private async sendEmailFromTemplate(
+    trial: any,
+    campaign: CampaignConfig,
+    content: Record<string, unknown>
+  ): Promise<void> {
+    const { templates } = await connectMongo();
+    const tpl = await templates.findOne({ key: campaign.templateId, channel: 'email' });
+    if (!tpl) {
+      logger.warn(`Template not found: ${campaign.templateId}`);
+      return;
+    }
+    const subject = String(tpl.subject || content['subject'] || 'Trial Update');
+    const html = String(tpl.html || '');
+    const text = String(tpl.text || '');
+
+    // Basic token replacement
+    const replaceTokens = (s: string) => s
+      .replace(/\{\{name\}\}/g, String(trial.metadata?.name || 'Customer'))
+      .replace(/\{\{daysRemaining\}\}/g, String(trial.days_remaining))
+      .replace(/\{\{conversionUrl\}\}/g, `https://portal.isp.com/convert/${trial.id}`)
+      .replace(/\{\{usageStats\.dataUsed\}\}/g, String(trial.total_data_usage_gb || 0))
+      .replace(/\{\{usageStats\.loginCount\}\}/g, String(trial.login_count || 0))
+      .replace(/\{\{trialEndDate\}\}/g, new Date(trial.trial_end_date).toISOString().slice(0,10));
+
+    await this.emailService.sendEmail({
+      to: String(trial.email),
+      subject: replaceTokens(subject),
+      html: html ? replaceTokens(html) : undefined,
+      text: text ? replaceTokens(text) : undefined,
+    });
+  }
+
+  async getCampaignStats(): Promise<{
+    total: number;
+    sent: number;
+    failed: number;
+    pending: number;
+    successRate: string;
+  }> {
+    return await this.campaignExecution.getCampaignStats();
+  }
+
+  async getCampaignsByTrial(trialCustomerId: string): Promise<any[]> {
+    return await this.campaignExecution.findByTrialCustomerId(trialCustomerId);
+  }
+
+  async getCampaignSummaryByTrial(trialCustomerId: string): Promise<{
+    totalPlanned: number;
+    sent: number;
+    failed: number;
+    pending: number;
+    remaining: number;
+    days: number[];
+  }> {
+    // Total planned equals number of campaign days configured
+    const days = await getCampaignDays();
+    const planned = days.length;
+    const executions = await this.campaignExecution.findByTrialCustomerId(trialCustomerId);
+
+    const sent = executions.filter(e => e.status === 'SENT').length;
+    const failed = executions.filter(e => e.status === 'FAILED').length;
+    const pending = executions.filter(e => e.status === 'PENDING').length;
+    const remaining = Math.max(planned - sent - failed - pending, 0);
+
+    return {
+      totalPlanned: planned,
+      sent,
+      failed,
+      pending,
+      remaining,
+      days
+    };
+  }
+
+  async getCampaignSummaryByOrder(orderId: string): Promise<{
+    trialId: string | null;
+    summary: null | {
+      totalPlanned: number;
+      sent: number;
+      failed: number;
+      pending: number;
+      remaining: number;
+      days: number[];
+    };
+  }> {
+    // Find trial by order
+    // Accessing underlying pool to run a simple lookup
+    const result = await (this.trialCustomer as any)['db'].query(
+      'SELECT id FROM trial_customers WHERE order_id = $1 LIMIT 1',
+      [orderId]
+    );
+    const trialId: string | null = result.rows?.[0]?.id || null;
+    if (!trialId) {
+      return { trialId: null, summary: null };
+    }
+    const summary = await this.getCampaignSummaryByTrial(trialId);
+    return { trialId, summary };
+  }
+}
+
