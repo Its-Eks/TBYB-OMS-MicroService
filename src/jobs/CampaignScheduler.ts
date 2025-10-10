@@ -8,12 +8,19 @@ dotenv.config();
 export class CampaignScheduler {
   private campaignEngine: CampaignEngine;
   private isRunning: boolean = false;
+  private static started: boolean = false;
 
   constructor(db: Pool) {
     this.campaignEngine = new CampaignEngine(db);
   }
 
   start(): void {
+    if (CampaignScheduler.started) {
+      // Prevent duplicate scheduling under hot-reload
+      console.log('Campaign scheduler already started, skipping');
+      return;
+    }
+    CampaignScheduler.started = true;
     // Test mode: every 30 minutes; otherwise daily at 9 AM
     const testMode = String(process.env.CAMPAIGN_TEST_MODE || 'false') === 'true';
     const cronExpression = testMode ? '*/30 * * * *' : '0 9 * * *';
@@ -25,11 +32,11 @@ export class CampaignScheduler {
       }
 
       this.isRunning = true;
-      logger.info(`Campaign scheduler triggered (${testMode ? 'test mode 30m' : 'daily 9 AM'})`);
+     console.log(`Campaign scheduler triggered (${testMode ? 'test mode 30m' : 'daily 9 AM'})`);
 
       try {
         await this.campaignEngine.executeDailyCampaigns();
-        logger.info('Campaign scheduler completed successfully');
+       console.log('Campaign scheduler completed successfully');
       } catch (error) {
         logger.error('Campaign scheduler failed:', error);
       } finally {
@@ -40,12 +47,12 @@ export class CampaignScheduler {
       timezone: 'Africa/Johannesburg' // Adjust timezone as needed
     });
 
-    logger.info(`Campaign scheduler started (${testMode ? 'runs every 30 min (test)' : 'runs daily at 9 AM'})`);
+    console.log(`Campaign scheduler started (${testMode ? 'runs every 30 min (test)' : 'runs daily at 9 AM'})`);
   }
 
   stop(): void {
     cron.destroy();
-    logger.info('Campaign scheduler stopped');
+   console.log('Campaign scheduler stopped');
   }
 
   // Manual trigger for testing
@@ -55,11 +62,11 @@ export class CampaignScheduler {
     }
 
     this.isRunning = true;
-    logger.info('Campaign scheduler triggered manually');
+   console.log('Campaign scheduler triggered manually');
 
     try {
       await this.campaignEngine.executeDailyCampaigns();
-      logger.info('Manual campaign execution completed successfully');
+     console.log('Manual campaign execution completed successfully');
     } catch (error) {
       logger.error('Manual campaign execution failed:', error);
       throw error;

@@ -6,12 +6,18 @@ import { logger } from '../utils/logger.ts';
 export class ExpiryChecker {
   private trialService: TrialManagementService;
   private isRunning: boolean = false;
+  private static started: boolean = false;
 
   constructor(db: Pool) {
     this.trialService = new TrialManagementService(db);
   }
 
   start(): void {
+    if (ExpiryChecker.started) {
+      console.log('Expiry checker already started, skipping');
+      return;
+    }
+    ExpiryChecker.started = true;
     // Run every hour
     const cronExpression = '0 * * * *'; // Every hour at minute 0
     
@@ -22,11 +28,11 @@ export class ExpiryChecker {
       }
 
       this.isRunning = true;
-      logger.info('Expiry checker triggered (hourly)');
+      console.log('Expiry checker triggered (hourly)');
 
       try {
         await this.trialService.updateDaysRemaining();
-        logger.info('Expiry checker completed successfully');
+        console.log('Expiry checker completed successfully');
       } catch (error) {
         logger.error('Expiry checker failed:', error);
       } finally {
@@ -37,12 +43,12 @@ export class ExpiryChecker {
       timezone: 'Africa/Johannesburg' // Adjust timezone as needed
     });
 
-    logger.info('Expiry checker started (runs hourly)');
+    console.log('Expiry checker started (runs hourly)');
   }
 
   stop(): void {
     cron.destroy();
-    logger.info('Expiry checker stopped');
+    console.log('Expiry checker stopped');
   }
 
   // Manual trigger for testing
@@ -52,11 +58,11 @@ export class ExpiryChecker {
     }
 
     this.isRunning = true;
-    logger.info('Expiry checker triggered manually');
+    console.log('Expiry checker triggered manually');
 
     try {
       await this.trialService.updateDaysRemaining();
-      logger.info('Manual expiry check completed successfully');
+      console.log('Manual expiry check completed successfully');
     } catch (error) {
       logger.error('Manual expiry check failed:', error);
       throw error;

@@ -24,7 +24,7 @@ export class AnalyticsService {
 
       await this.updateEngagementScore(trialCustomerId);
       
-      logger.info(`Recorded usage metric for trial ${trialCustomerId}: +${dataUsedGB}GB (total: ${newTotal}GB)`);
+      console.log(`Recorded usage metric for trial ${trialCustomerId}: +${dataUsedGB}GB (total: ${newTotal}GB)`);
     } catch (error) {
       logger.error('Failed to record usage metric:', error);
       throw error;
@@ -46,7 +46,7 @@ export class AnalyticsService {
 
       await this.updateEngagementScore(trialCustomerId);
       
-      logger.info(`Recorded login for trial ${trialCustomerId}: count ${trial.loginCount + 1}`);
+      console.log(`Recorded login for trial ${trialCustomerId}: count ${trial.loginCount + 1}`);
     } catch (error) {
       logger.error('Failed to record login:', error);
       throw error;
@@ -89,7 +89,7 @@ export class AnalyticsService {
         engagementLevel 
       });
 
-      logger.info(`Updated engagement for ${trialCustomerId}: score=${engagementScore}, level=${engagementLevel}`);
+      console.log(`Updated engagement for ${trialCustomerId}: score=${engagementScore}, level=${engagementLevel}`);
     } catch (error) {
       logger.error('Failed to update engagement score:', error);
       throw error;
@@ -113,7 +113,7 @@ export class AnalyticsService {
 
       const prediction = Math.round(factors.engagement + factors.daysActive + factors.usage);
       
-      logger.info(`Conversion prediction for ${trialCustomerId}: ${prediction}%`);
+      console.log(`Conversion prediction for ${trialCustomerId}: ${prediction}%`);
       return prediction;
     } catch (error) {
       logger.error('Failed to get conversion prediction:', error);

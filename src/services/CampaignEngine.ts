@@ -30,7 +30,7 @@ export class CampaignEngine {
 
   async executeCampaignsForDay(campaignDay: CampaignDay): Promise<void> {
     try {
-      logger.info(`Executing campaigns for day ${campaignDay}`);
+      console.log(`Executing campaigns for day ${campaignDay}`);
 
       const targetDate = new Date();
       targetDate.setDate(targetDate.getDate() - campaignDay);
@@ -51,10 +51,10 @@ export class CampaignEngine {
         logger.warn(`Campaign config was empty; built default config for day ${campaignDay}`);
       }
 
-      logger.info(`Eligible trials for day ${campaignDay}: ${eligibleTrials.length}`);
+      console.log(`Eligible trials for day ${campaignDay}: ${eligibleTrials.length}`);
       if (eligibleTrials.length > 0) {
         const sample = eligibleTrials.slice(0, 5).map((t: any) => ({ id: t.id, email: t.email, status: t.status, days_remaining: t.days_remaining }));
-        logger.info(`Sample recipients for day ${campaignDay}: ${JSON.stringify(sample)}`);
+        console.log(`Sample recipients for day ${campaignDay}: ${JSON.stringify(sample)}`);
       }
 
       let successCount = 0;
@@ -70,7 +70,7 @@ export class CampaignEngine {
         }
       }
 
-      logger.info(`Campaign execution completed for day ${campaignDay}: ${successCount} successful, ${failureCount} failed`);
+      console.log(`Campaign execution completed for day ${campaignDay}: ${successCount} successful, ${failureCount} failed`);
     } catch (error) {
       logger.error(`Failed to execute campaigns for day ${campaignDay}:`, error);
       throw error;
@@ -78,7 +78,7 @@ export class CampaignEngine {
   }
 
   async executeDailyCampaigns(): Promise<void> {
-    logger.info('Starting daily campaign execution');
+    console.log('Starting daily campaign execution');
 
     try {
       // Load days from Mongo settings; default [7,14,21,28]
@@ -95,7 +95,7 @@ export class CampaignEngine {
         await this.executeCampaignsForDay(d as any);
       }
 
-      logger.info('Daily campaign execution completed');
+      console.log('Daily campaign execution completed');
     } catch (error) {
       logger.error('Daily campaign execution failed:', error);
       throw error;
@@ -173,19 +173,18 @@ export class CampaignEngine {
 
       await this.campaignExecution.markAsSent(execution.id);
 
-      logger.info(`Campaign executed: ${campaign.name} for trial ${trial.id}`);
-    } catch (error) {
-      logger.error(`Campaign execution failed for trial ${trial.id}:`, error);
+      console.log(`Campaign executed: ${campaign.name} for trial ${trial.id}`);
+    } catch (error: any) {
+      const emsg = error?.message || String(error);
+      const ecode = error?.code ? ` code=${error.code}` : '';
+      logger.error(`Campaign execution failed for trial ${trial.id}:${ecode} msg=${emsg}`);
       
       // Find and mark the execution as failed
       const executions = await this.campaignExecution.findByTrialCustomerId(trial.id);
       const failedExecution = executions.find(e => e.campaignDay === campaign.day);
       
       if (failedExecution) {
-        await this.campaignExecution.markAsFailed(
-          failedExecution.id, 
-          (error as Error).message
-        );
+        await this.campaignExecution.markAsFailed(failedExecution.id, emsg);
       }
       
       throw error;
@@ -245,7 +244,7 @@ export class CampaignEngine {
         headers: { 'Content-Type': 'application/json' }
       });
 
-      logger.info(`Campaign notification sent for execution ${executionId}`);
+      console.log(`Campaign notification sent for execution ${executionId}`);
     } catch (error) {
       logger.error(`Failed to send campaign notification for execution ${executionId}:`, error);
       throw error;
@@ -267,14 +266,22 @@ export class CampaignEngine {
     const html = String(tpl.html || '');
     const text = String(tpl.text || '');
 
-    // Basic token replacement
+    // Comprehensive token replacement with real customer data
     const replaceTokens = (s: string) => s
-      .replace(/\{\{name\}\}/g, String(trial.metadata?.name || 'Customer'))
+      .replace(/\{\{name\}\}/g, String(trial.metadata?.name || trial.metadata?.customer_name || 'Customer'))
       .replace(/\{\{daysRemaining\}\}/g, String(trial.days_remaining))
       .replace(/\{\{conversionUrl\}\}/g, `https://portal.isp.com/convert/${trial.id}`)
       .replace(/\{\{usageStats\.dataUsed\}\}/g, String(trial.total_data_usage_gb || 0))
       .replace(/\{\{usageStats\.loginCount\}\}/g, String(trial.login_count || 0))
-      .replace(/\{\{trialEndDate\}\}/g, new Date(trial.trial_end_date).toISOString().slice(0,10));
+      .replace(/\{\{usageStats\.deviceCount\}\}/g, String(trial.metadata?.device_count || '3'))
+      .replace(/\{\{usageStats\.avgSpeed\}\}/g, String(trial.metadata?.avg_speed || '100'))
+      .replace(/\{\{trialEndDate\}\}/g, new Date(trial.trial_end_date).toISOString().slice(0,10))
+      .replace(/\{\{supportPhone\}\}/g, process.env.SUPPORT_PHONE || '+27 11 123 4567')
+      .replace(/\{\{supportEmail\}\}/g, process.env.SUPPORT_EMAIL || 'support@xnext.co.za')
+      .replace(/\{\{companyName\}\}/g, process.env.COMPANY_NAME || 'XNEXT ISP')
+      .replace(/\{\{orderNumber\}\}/g, String(trial.order_id || trial.id))
+      .replace(/\{\{serviceAddress\}\}/g, String(trial.metadata?.service_address || 'Your Address'))
+      .replace(/\{\{packageName\}\}/g, String(trial.metadata?.package_name || 'Fiber Internet Package'));
 
     await this.emailService.sendEmail({
       to: String(trial.email),

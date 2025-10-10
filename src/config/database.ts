@@ -17,6 +17,7 @@ export const pgPool = databaseUrl
       max: 10,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
+      keepAlive: true,
     })
   : new Pool({
       host: process.env.POSTGRES_HOST,
@@ -27,15 +28,17 @@ export const pgPool = databaseUrl
       ssl: useSSL ? { rejectUnauthorized: false } : undefined,
       max: 10,
       min: 0,
-      acquire: 30000,
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 5000,
+      keepAlive: true,
     });
 
-// Test connection
-pgPool.on('connect', () => {
-  console.log('New PostgreSQL connection established for trial service');
-});
+// Test connection - only log in debug mode
+if (process.env.DATABASE_DEBUG === 'true') {
+  pgPool.on('connect', () => {
+    console.log('New PostgreSQL connection established for trial service');
+  });
+}
 
 pgPool.on('error', (err) => {
   console.error('PostgreSQL connection error in trial service:', err);

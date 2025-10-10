@@ -47,7 +47,7 @@ export class TrialController {
         }
       });
     } catch (error) {
-      logger.error('Error fetching trial:', error);
+      console.log('Error fetching trial:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -61,7 +61,7 @@ export class TrialController {
       const data = await this.campaignEngine.getCampaignSummaryByOrder(orderId);
       res.json({ success: true, data });
     } catch (error) {
-      logger.error('Error fetching campaign summary by order:', error);
+      console.log('Error fetching campaign summary by order:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -72,7 +72,7 @@ export class TrialController {
       await this.campaignEngine.executeDailyCampaigns();
       res.json({ success: true, message: 'Daily campaigns executed' });
     } catch (error) {
-      logger.error('Error executing daily campaigns:', error);
+      console.log('Error executing daily campaigns:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -88,7 +88,7 @@ export class TrialController {
       await this.campaignEngine.executeCampaignsForDay(day as any);
       res.json({ success: true, message: `Campaigns executed for day ${day}` });
     } catch (error) {
-      logger.error('Error executing campaigns for day:', error);
+      console.log('Error executing campaigns for day:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -104,7 +104,7 @@ export class TrialController {
         } 
       });
     } catch (error) {
-      logger.error('Error fetching active trials:', error);
+      console.log('Error fetching active trials:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -123,7 +123,7 @@ export class TrialController {
         } 
       });
     } catch (error) {
-      logger.error('Error fetching expiring trials:', error);
+      console.log('Error fetching expiring trials:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -165,7 +165,7 @@ export class TrialController {
         }
       });
     } catch (error) {
-      logger.error('Error fetching analytics:', error);
+      console.log('Error fetching analytics:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -191,7 +191,7 @@ export class TrialController {
       const trimmed = eligible.map((t: any) => ({ id: t.id, email: t.email, status: t.status, days_remaining: t.days_remaining, trial_start_date: t.trial_start_date }));
       res.json({ success: true, count: trimmed.length, data: trimmed });
     } catch (error) {
-      logger.error('Error previewing eligible campaigns:', error);
+      console.log('Error previewing eligible campaigns:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -215,7 +215,7 @@ export class TrialController {
         message: 'Trial converted successfully' 
       });
     } catch (error) {
-      logger.error('Error converting trial:', error);
+      console.log('Error converting trial:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -242,7 +242,7 @@ export class TrialController {
         message: 'Trial cancelled successfully' 
       });
     } catch (error) {
-      logger.error('Error cancelling trial:', error);
+      console.log('Error cancelling trial:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -276,7 +276,7 @@ export class TrialController {
       });
     } catch (error: any) {
       const msg = error?.message || 'Internal error';
-      logger.error('Error creating trial customer:', error);
+      console.log('Error creating trial customer:', error);
       res.status(500).json({ 
         success: false, 
         error: msg
@@ -303,7 +303,7 @@ export class TrialController {
         message: 'Usage metric recorded successfully' 
       });
     } catch (error) {
-      logger.error('Error recording usage metric:', error);
+      console.log('Error recording usage metric:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -320,7 +320,7 @@ export class TrialController {
         message: 'Login recorded successfully' 
       });
     } catch (error) {
-      logger.error('Error recording login:', error);
+      console.log('Error recording login:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
@@ -336,7 +336,7 @@ export class TrialController {
       res.json({ success: true, message: 'Welcome email triggered' });
     } catch (error) {
       const message = (error as any)?.message || 'Internal server error';
-      logger.error('Error sending welcome email:', error);
+      console.log('Error sending welcome email:', error);
       if (message === 'Trial customer not found') {
         res.status(404).json({ success: false, error: message });
         return;
@@ -365,7 +365,7 @@ export class TrialController {
       const nextStates = getNextStates(currentState as any);
       res.json({ success: true, data: { currentState, nextStates } });
     } catch (error) {
-      logger.error('Error fetching trial workflow:', error);
+      console.log('Error fetching trial workflow:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -406,7 +406,7 @@ export class TrialController {
       }
       res.json({ success: true, message: `Transition executed: ${action}` });
     } catch (error) {
-      logger.error('Error executing trial transition:', error);
+      console.log('Error executing trial transition:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
     }
   }
@@ -429,11 +429,67 @@ export class TrialController {
         data: trial
       });
     } catch (error) {
-      logger.error('Error fetching trial by customer ID:', error);
+      console.log('Error fetching trial by customer ID:', error);
       res.status(500).json({ 
         success: false, 
         error: 'Internal server error' 
       });
+    }
+  }
+
+  // INTERNAL: Simulate workflow state change and trigger corresponding email
+  async simulateWorkflowEmail(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { action } = req.body as { action?: string };
+      if (!action) {
+        res.status(400).json({ success: false, error: 'action is required' });
+        return;
+      }
+
+      switch (action) {
+        case 'welcome': {
+          await this.trialService.sendWelcomeEmailPublic(id);
+          res.json({ success: true, message: 'Welcome email sent' });
+          return;
+        }
+        case 'setup_guide': {
+          const trial = await this.trialService.getTrialById(id);
+          if (!trial) {
+            res.status(404).json({ success: false, error: 'Trial customer not found' });
+            return;
+          }
+          await (this.trialService as any)['sendSetupGuideEmail'](trial);
+          res.json({ success: true, message: 'Setup guide email sent' });
+          return;
+        }
+        case 'installation_scheduled': {
+          await this.trialService.sendInstallationScheduledEmail(id, {
+            installationDate: new Date().toISOString().slice(0, 10),
+            installationTime: '10:00 AM',
+            technicianName: 'John Doe',
+            technicianPhone: '+27 11 123 4567'
+          });
+          res.json({ success: true, message: 'Installation scheduled email sent' });
+          return;
+        }
+        case 'installation_completed': {
+          await this.trialService.sendInstallationCompletedEmail(id, {
+            wifiNetwork: 'ISP-WIFI',
+            wifiPassword: 'password123'
+          });
+          res.json({ success: true, message: 'Installation completed email sent' });
+          return;
+        }
+        default: {
+          res.status(400).json({ success: false, error: 'Unsupported action' });
+          return;
+        }
+      }
+    } catch (error) {
+      const message = (error as any)?.message || 'Internal server error';
+      console.log('Error simulating workflow email:', error);
+      res.status(500).json({ success: false, error: message });
     }
   }
 }

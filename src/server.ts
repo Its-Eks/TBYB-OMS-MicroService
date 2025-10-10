@@ -2,14 +2,22 @@ import express from 'express';
 import axios from 'axios';
 import dotenv from 'dotenv';
 import cors from 'cors';
-import { pgPool, testConnection } from './config/database.ts';
-import { connectMongo, ensureDefaultTemplates } from './config/mongo.ts';
-import { logger } from './utils/logger.ts';
-import { initializeTrialRoutes } from './routes/trialRoutes.ts';
-import { TrialController } from './controllers/TrialController.ts';
-import { CampaignScheduler } from './jobs/CampaignScheduler.ts';
-import { ExpiryChecker } from './jobs/ExpiryChecker.ts';
-import { CronStateAdvancer } from './jobs/CronStateAdvancer.ts';
+import { pgPool, testConnection } from './config/database';
+import { connectMongo, ensureDefaultTemplates } from './config/mongo';
+import { logger } from './utils/logger';
+import { initializeTrialRoutes } from './routes/trialRoutes';
+// import trialRoutes from './routes/trialRoutes';
+import { initializeNotificationRoutes } from './routes/notifications';
+// import notificationRoutes from './routes/notifications';
+import { TrialController } from './controllers/TrialController';
+// import trialRoutes from './routes/trialRoutes';
+import { CampaignScheduler } from './jobs/CampaignScheduler';
+import { ExpiryChecker } from './jobs/ExpiryChecker';
+import { CronStateAdvancer } from './jobs/CronStateAdvancer';
+import { initNotification, sendEmail } from './utils/email';
+// import notificationRoutes from './routes/notifications';  
+// import trialRoutes from './routes/trialRoutes';
+// import { TrialController } from './controllers/TrialController';
 
 // Load environment variables
 dotenv.config();
@@ -30,7 +38,7 @@ app.use(express.urlencoded({ extended: true }));
 
 // Request logging
 app.use((req, res, next) => {
-  logger.info(`${req.method} ${req.path}`, {
+  console.log(`${req.method} ${req.path}`, {
     ip: req.ip,
     userAgent: req.get('User-Agent')
   });
@@ -58,7 +66,10 @@ app.get('/health', async (req, res) => {
   }
 });
 
-// Initialize routes
+// Initialize routes (mount notifications FIRST to avoid downstream router 404s)
+const notificationRoutes = initializeNotificationRoutes();
+app.use('/api', notificationRoutes);
+console.log('[routes] Notifications mounted at /api/internal/send-email/test');
 const trialRoutes = initializeTrialRoutes(pgPool);
 app.use('/api', trialRoutes);
 
@@ -76,7 +87,8 @@ app.get('/', (req, res) => {
     endpoints: {
       health: '/health',
       trials: '/api/trials',
-      analytics: '/api/trials/analytics'
+      analytics: '/api/trials/analytics',
+      sendEmailTest: '/api/internal/send-email/test'
     },
     timestamp: new Date().toISOString()
   });
@@ -88,14 +100,99 @@ app.post('/api/internal/templates/reseed', async (req, res) => {
     await ensureDefaultTemplates();
     res.json({ success: true, message: 'Templates reseeded (upserted)' });
   } catch (e: any) {
-    logger.error('Template reseed failed:', e);
+    console.log('Template reseed failed:', e);
     res.status(500).json({ success: false, error: e?.message || 'Template reseed failed' });
+  }
+});
+
+// (moved email test under notifications routes)
+
+// Debug: list registered routes
+app.get('/api/internal/_debug/routes', (req, res) => {
+  // @ts-ignore
+  const stack = app._router?.stack || [];
+  const routes: any[] = [];
+  stack.forEach((layer: any) => {
+    if (layer.route && layer.route.path) {
+      routes.push({ methods: layer.route.methods, path: layer.route.path });
+    } else if (layer.name === 'router' && layer.handle?.stack) {
+      layer.handle.stack.forEach((sublayer: any) => {
+        const route = sublayer.route;
+        if (route) {
+          routes.push({ base: layer.regexp?.toString(), methods: route.methods, path: route.path });
+        }
+      });
+    }
+  });
+  res.json({ success: true, routes });
+});
+
+app.use('/api', notificationRoutes);
+app.use('/api', trialRoutes);
+
+// Temporary direct test endpoints to validate routing
+app.get('/api/internal/send-email/test', async (req, res) => {
+  try {
+    const to = (req.query?.to as string) || process.env.SMTP_TEST_TO;
+    if (!to) {
+      return res.status(400).json({ success: false, error: 'Provide "to" query or set SMTP_TEST_TO' });
+    }
+    await sendEmail({
+      to,
+      subject: 'TBYB Trial Service SMTP test (direct)',
+      text: 'This is a test email from the Trial microservice (direct route).',
+      html: '<p>This is a <b>test</b> email from the Trial microservice (direct route).</p>'
+    });
+    res.json({ success: true, message: `Direct test email sent to ${to}` });
+  } catch (e: any) {
+    res.status(500).json({ success: false, error: e?.message || 'Failed to send direct test email' });
+  }
+});
+
+app.post('/api/internal/send-email/test', async (req, res) => {
+  try {
+    const to = (req as any).body?.to || process.env.SMTP_TEST_TO;
+    if (!to) {
+      return res.status(400).json({ success: false, error: 'Provide "to" or set SMTP_TEST_TO' });
+    }
+    await sendEmail({
+      to,
+      subject: 'TBYB Trial Service SMTP test (direct)',
+      text: 'This is a test email from the Trial microservice (direct route).',
+      html: '<p>This is a <b>test</b> email from the Trial microservice (direct route).</p>'
+    });
+    res.json({ success: true, message: `Direct test email sent to ${to}` });
+  } catch (e: any) {
+    res.status(500).json({ success: false, error: e?.message || 'Failed to send direct test email' });
+  }
+});
+
+// Add endpoints to check and trigger campaign scheduler
+app.get('/api/internal/campaign-scheduler/status', (req, res) => {
+  if (!campaignScheduler) {
+    return res.status(500).json({ running: false, message: 'CampaignScheduler not initialized' });
+  }
+  res.json({
+    running: campaignScheduler.isCurrentlyRunning(),
+    message: campaignScheduler.isCurrentlyRunning() ? 'CampaignScheduler is running' : 'CampaignScheduler is idle'
+  });
+});
+
+app.post('/api/internal/campaign-scheduler/trigger', async (req, res) => {
+  if (!campaignScheduler) {
+    return res.status(500).json({ success: false, error: 'CampaignScheduler not initialized' });
+  }
+  try {
+    await campaignScheduler.triggerManually();
+    res.json({ success: true, message: 'CampaignScheduler triggered manually' });
+  } catch (e) {
+  res.status(500).json({ success: false, error: (e as any)?.message || 'Failed to trigger CampaignScheduler' });
   }
 });
 
 // Error handling middleware
 app.use((error: Error, req: express.Request, res: express.Response, next: express.NextFunction) => {
-  logger.error('Unhandled error:', error);
+  console.log('Unhandled error:', error);
   res.status(500).json({
     success: false,
     error: 'Internal server error',
@@ -170,6 +267,9 @@ async function startServer() {
       logger.warn('Schema bootstrap failed or extension missing (gen_random_uuid). Proceeding if tables already exist.', e as any);
     }
 
+    // Initialize notifications (SMTP)
+    await initNotification();
+
     // Initialize background jobs
     campaignScheduler = new CampaignScheduler(pgPool);
     expiryChecker = new ExpiryChecker(pgPool);
@@ -177,16 +277,19 @@ async function startServer() {
 
     // Log test mode and start scheduled jobs
     const testMode = String(process.env.CAMPAIGN_TEST_MODE || 'false') === 'true';
-    logger.info(`Campaign test mode: ${testMode}`);
+    console.log(`Campaign test mode: ${testMode}`);
     campaignScheduler.start();
     expiryChecker.start();
     stateAdvancer.start();
 
     // Start Express server
     app.listen(PORT, async () => {
-      logger.info(`Trial Management Service running on port ${PORT}`);
-      logger.info(`Health check: http://localhost:${PORT}/health`);
-      logger.info(`API endpoints: http://localhost:${PORT}/api`);
+      console.log(`Trial Management Service running on port ${PORT}`);
+      console.log(`Trial Management Service running on port ${PORT}`);
+      console.log(`Health check: http://localhost:${PORT}/health`);
+      console.log(`Health check: http://localhost:${PORT}/health`);
+      console.log(`API endpoints: http://localhost:${PORT}/api`);
+      console.log(`API endpoints: http://localhost:${PORT}/api`);
 
       // Verify connectivity to OMS Backend (health or proxy path)
       try {
@@ -198,9 +301,9 @@ async function startServer() {
         });
         const status = resp.status;
         if (status >= 200 && status < 300) {
-          logger.info(`Connected to OMS Backend at ${healthUrl}`);
+          console.log(`Connected to OMS Backend at ${healthUrl}`);
         } else {
-          logger.info(`OMS Backend reachable at ${healthUrl} (status ${status})`);
+          console.log(`OMS Backend reachable at ${healthUrl} (status ${status})`);
         }
       } catch (err: any) {
         logger.warn(`Could not reach OMS Backend at ${OMS_BACKEND_URL}${OMS_BACKEND_HEALTH_PATH}: ${err?.message || err}`);
@@ -210,21 +313,21 @@ async function startServer() {
       try {
         await connectMongo();
         await ensureDefaultTemplates();
-        logger.info('Mongo connected and default campaign templates ensured');
+        console.log('Mongo connected and default campaign templates ensured');
       } catch (e: any) {
         logger.warn(`Mongo connection/templates seed failed: ${e?.message || e}`);
       }
     });
 
   } catch (error) {
-    logger.error('Failed to start server:', error);
+    console.log('Failed to start server:', error);
     process.exit(1);
   }
 }
 
 // Graceful shutdown
 process.on('SIGTERM', () => {
-  logger.info('SIGTERM received, shutting down gracefully...');
+  console.log('SIGTERM received, shutting down gracefully...');
   
   if (campaignScheduler) {
     campaignScheduler.stop();
@@ -238,16 +341,16 @@ process.on('SIGTERM', () => {
   }
   
   pgPool.end().then(() => {
-    logger.info('Database connections closed');
+    console.log('Database connections closed');
     process.exit(0);
   }).catch((error) => {
-    logger.error('Error closing database connections:', error);
+    console.log('Error closing database connections:', error);
     process.exit(1);
   });
 });
 
 process.on('SIGINT', () => {
-  logger.info('SIGINT received, shutting down gracefully...');
+  console.log('SIGINT received, shutting down gracefully...');
   
   if (campaignScheduler) {
     campaignScheduler.stop();
@@ -261,10 +364,10 @@ process.on('SIGINT', () => {
   }
   
   pgPool.end().then(() => {
-    logger.info('Database connections closed');
+    console.log('Database connections closed');
     process.exit(0);
   }).catch((error) => {
-    logger.error('Error closing database connections:', error);
+    console.log('Error closing database connections:', error);
     process.exit(1);
   });
 });

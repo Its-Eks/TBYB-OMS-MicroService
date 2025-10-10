@@ -70,6 +70,8 @@ router.post('/internal/trials/:id/transition', validateUuidParam('id'), (req, re
 router.post('/internal/trials/:id/welcome', validateUuidParam('id'), (req, res) => trialController.sendWelcome(req, res));
 // Alias for convenience (without /internal) if needed by clients
 router.post('/trials/:id/welcome', validateUuidParam('id'), (req, res) => trialController.sendWelcome(req, res));
+// INTERNAL: Simulate workflow state change and trigger email
+router.post('/internal/trials/:id/simulate-state', validateUuidParam('id'), (req, res) => trialController.simulateWorkflowEmail(req, res));
 // Internal: campaign triggers for testing
 router.post('/internal/campaigns/execute', (req, res) => trialController.executeDailyCampaignsInternal(req, res));
 router.post('/internal/campaigns/execute/:day', (req, res) => trialController.executeCampaignForDayInternal(req, res));

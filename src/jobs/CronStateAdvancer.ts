@@ -1,12 +1,13 @@
 import cron from 'node-cron';
 import type { Pool } from 'pg';
-import { logger } from '../utils/logger.ts';
+import { logger } from '../utils/logger';
 import { TrialCustomer, TrialStatus } from '../models/TrialCustomer.ts';
 
 export class CronStateAdvancer {
   private interval: string;
   private trialCustomer: TrialCustomer;
   private task: cron.ScheduledTask | null = null;
+  private static started: boolean = false;
 
   constructor(db: Pool, interval = '*/5 * * * *') { // every 5 minutes
     this.interval = interval;
@@ -15,12 +16,17 @@ export class CronStateAdvancer {
 
   start(): void {
     if (String(process.env.ENABLE_TRIAL_STATE_ADVANCER || 'false') !== 'true') {
-      logger.info('CronStateAdvancer disabled (set ENABLE_TRIAL_STATE_ADVANCER=true to enable)');
+      console.log('CronStateAdvancer disabled (set ENABLE_TRIAL_STATE_ADVANCER=true to enable)');
       return;
     }
+    if (CronStateAdvancer.started) {
+      console.log('CronStateAdvancer already started, skipping');
+      return;
+    }
+    CronStateAdvancer.started = true;
     this.task = cron.schedule(this.interval, async () => {
       try {
-        logger.info('CronStateAdvancer tick: advancing demo states');
+        console.log('CronStateAdvancer tick: advancing demo states');
         const actives = await this.trialCustomer.findByStatus(TrialStatus.ACTIVE as any);
         for (const t of actives.slice(0, 10)) { // limit
           const days = Number(t.daysRemaining || 30);
@@ -29,7 +35,7 @@ export class CronStateAdvancer {
           }
         }
       } catch (e) {
-        logger.warn('CronStateAdvancer error:', e as any);
+        console.log('CronStateAdvancer error:', e as any);
       }
     });
     this.task.start();
