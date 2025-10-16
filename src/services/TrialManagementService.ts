@@ -9,8 +9,10 @@ import { EmailService } from './EmailService.ts';
 export class TrialManagementService {
   private trialCustomer: TrialCustomer;
   private omsBackendUrl: string;
+  private db: Pool;
 
   constructor(db: Pool) {
+    this.db = db;
     this.trialCustomer = new TrialCustomer(db);
     this.omsBackendUrl = String(process.env.OMS_BACKEND_URL || 'http://localhost:3003');
   }
@@ -129,6 +131,22 @@ export class TrialManagementService {
       console.log(`Trial expired: ${trialCustomerId}`);
     } catch (error) {
       logger.error('Failed to expire trial:', error);
+      throw error;
+    }
+  }
+
+  async updateTrialStatus(trialCustomerId: string, newStatus: string): Promise<void> {
+    try {
+      console.log(`Updating trial status: ${trialCustomerId} → ${newStatus}`);
+      
+      await this.trialCustomer.update(trialCustomerId, {
+        status: newStatus as any,
+        updatedAt: new Date()
+      });
+      
+      console.log(`Trial ${trialCustomerId} status updated to ${newStatus}`);
+    } catch (error) {
+      logger.error('Failed to update trial status:', error);
       throw error;
     }
   }
@@ -412,5 +430,33 @@ export class TrialManagementService {
       text: text ? replaceTokens(text) : undefined,
     });
     console.log('sendInstallationCompletedEmail: completed');
+  }
+
+  // Get campaign executions for a specific trial
+  async getCampaignExecutionsByTrialId(trialId: string): Promise<any[]> {
+    try {
+      const result = await this.db.query(
+        `SELECT * FROM campaign_executions
+         WHERE trial_customer_id = $1
+         ORDER BY created_at DESC`,
+        [trialId]
+      );
+      return result.rows || [];
+    } catch (error) {
+      console.error('Failed to get campaign executions:', error);
+      return [];
+    }
+  }
+
+  // Update trial metadata
+  async updateTrialMetadata(trialId: string, metadata: Record<string, unknown>): Promise<TrialCustomerAttributes> {
+    try {
+      const trial = await this.trialCustomer.updateMetadata(trialId, metadata);
+      console.log(`Trial metadata updated for ${trialId}:`, metadata);
+      return trial;
+    } catch (error) {
+      console.error('Failed to update trial metadata:', error);
+      throw error;
+    }
   }
 }

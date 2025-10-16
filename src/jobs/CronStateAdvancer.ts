@@ -36,6 +36,15 @@ export class CronStateAdvancer {
         }
       } catch (e) {
         console.log('CronStateAdvancer error:', e as any);
+        // Try to test connection and reconnect if needed
+        try {
+          if (this.trialCustomer.testConnection) {
+            await this.trialCustomer.testConnection();
+            console.log('Database connection restored');
+          }
+        } catch (reconnectError) {
+          console.log('Failed to restore database connection:', reconnectError);
+        }
       }
     });
     this.task.start();

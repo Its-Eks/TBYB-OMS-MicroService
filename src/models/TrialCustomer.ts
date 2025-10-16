@@ -46,6 +46,7 @@ export interface CreateTrialCustomerData {
   orderId?: string | null;
   email: string;
   phone: string;
+  serviceType?: string; // Add service type support
   metadata?: Record<string, unknown>;
 }
 
@@ -70,6 +71,12 @@ export class TrialCustomer {
       RETURNING *
     `;
 
+    // Include service type in metadata
+    const metadata = {
+      ...data.metadata,
+      serviceType: data.serviceType || 'Fiber'
+    };
+
     const values = [
       data.customerId,
       data.orderId ?? null,
@@ -83,7 +90,7 @@ export class TrialCustomer {
       50, // engagement_score
       0, // total_data_usage_gb
       0, // login_count
-      JSON.stringify(data.metadata || {}) // metadata
+      JSON.stringify(metadata) // metadata with service type
     ];
 
     const result = await this.db.query(query, values);
@@ -222,6 +229,45 @@ export class TrialCustomer {
     ]);
   }
 
+  async updateMetadata(id: string, metadata: Record<string, unknown>): Promise<TrialCustomerAttributes> {
+    // First get the existing metadata to merge with
+    const existingQuery = `
+      SELECT metadata FROM trial_customers WHERE id = $1
+    `;
+    const existingResult = await this.db.query(existingQuery, [id]);
+    
+    if (existingResult.rows.length === 0) {
+      throw new Error('Trial customer not found');
+    }
+    
+    // Merge existing metadata with new metadata
+    const existingMetadata = existingResult.rows[0].metadata || {};
+    const mergedMetadata = {
+      ...existingMetadata,
+      ...metadata,
+      // Ensure orderData is also merged if it exists
+      orderData: {
+        ...(existingMetadata.orderData || {}),
+        ...(metadata.orderData || {})
+      }
+    };
+    
+    const query = `
+      UPDATE trial_customers 
+      SET metadata = $1, updated_at = NOW()
+      WHERE id = $2
+      RETURNING *
+    `;
+    
+    const result = await this.db.query(query, [JSON.stringify(mergedMetadata), id]);
+    
+    if (result.rows.length === 0) {
+      throw new Error('Trial customer not found');
+    }
+    
+    return this.mapRowToTrialCustomer(result.rows[0]);
+  }
+
   async getAnalytics(): Promise<{
     totalTrials: number;
     activeTrials: number;
@@ -229,35 +275,65 @@ export class TrialCustomer {
     expiredTrials: number;
     conversionRate: string;
   }> {
-    const query = `
-      SELECT 
-        COUNT(*) as total_trials,
-        COUNT(CASE WHEN status = $1 THEN 1 END) as active_trials,
-        COUNT(CASE WHEN status = $2 THEN 1 END) as converted_trials,
-        COUNT(CASE WHEN status = $3 THEN 1 END) as expired_trials
-      FROM trial_customers
-    `;
-    
-    const result = await this.db.query(query, [
-      TrialStatus.ACTIVE,
-      TrialStatus.CONVERTED,
-      TrialStatus.EXPIRED
-    ]);
-    
-    const row = result.rows[0];
-    const totalTrials = parseInt(row.total_trials);
-    const convertedTrials = parseInt(row.converted_trials);
-    const conversionRate = totalTrials > 0 
-      ? ((convertedTrials / totalTrials) * 100).toFixed(2) 
-      : '0.00';
-    
-    return {
+    try {
+      // Check if trial_customers table exists
+      const tableCheck = await this.db.query(`
+        SELECT EXISTS (
+          SELECT FROM information_schema.tables 
+          WHERE table_name = 'trial_customers'
+        );
+      `);
+      
+      if (!tableCheck.rows[0].exists) {
+        console.warn('trial_customers table does not exist, returning default analytics');
+        return {
+          totalTrials: 0,
+          activeTrials: 0,
+          convertedTrials: 0,
+          expiredTrials: 0,
+          conversionRate: '0.00'
+        };
+      }
+
+      const query = `
+        SELECT 
+          COUNT(*) as total_trials,
+          COUNT(CASE WHEN status = $1 THEN 1 END) as active_trials,
+          COUNT(CASE WHEN status = $2 THEN 1 END) as converted_trials,
+          COUNT(CASE WHEN status = $3 THEN 1 END) as expired_trials
+        FROM trial_customers
+      `;
+      
+      const result = await this.db.query(query, [
+        TrialStatus.ACTIVE,
+        TrialStatus.CONVERTED,
+        TrialStatus.EXPIRED
+      ]);
+      
+      const row = result.rows[0];
+      const totalTrials = parseInt(row.total_trials);
+      const convertedTrials = parseInt(row.converted_trials);
+      const conversionRate = totalTrials > 0 
+        ? ((convertedTrials / totalTrials) * 100).toFixed(2) 
+        : '0.00';
+      
+      return {
       totalTrials,
       activeTrials: parseInt(row.active_trials),
       convertedTrials,
       expiredTrials: parseInt(row.expired_trials),
       conversionRate: `${conversionRate}%`
     };
+    } catch (error) {
+      console.error('Error getting trial analytics:', error);
+      return {
+        totalTrials: 0,
+        activeTrials: 0,
+        convertedTrials: 0,
+        expiredTrials: 0,
+        conversionRate: '0.00'
+      };
+    }
   }
 
   private mapRowToTrialCustomer(row: any): TrialCustomerAttributes {

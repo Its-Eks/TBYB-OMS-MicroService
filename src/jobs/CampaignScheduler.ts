@@ -9,6 +9,7 @@ export class CampaignScheduler {
   private campaignEngine: CampaignEngine;
   private isRunning: boolean = false;
   private static started: boolean = false;
+  private cronJob: cron.ScheduledTask | null = null;
 
   constructor(db: Pool) {
     this.campaignEngine = new CampaignEngine(db);
@@ -25,7 +26,7 @@ export class CampaignScheduler {
     const testMode = String(process.env.CAMPAIGN_TEST_MODE || 'false') === 'true';
     const cronExpression = testMode ? '*/30 * * * *' : '0 9 * * *';
     
-    cron.schedule(cronExpression, async () => {
+    this.cronJob = cron.schedule(cronExpression, async () => {
       if (this.isRunning) {
         logger.warn('Campaign scheduler is already running, skipping this execution');
         return;
@@ -39,6 +40,15 @@ export class CampaignScheduler {
        console.log('Campaign scheduler completed successfully');
       } catch (error) {
         logger.error('Campaign scheduler failed:', error);
+        // Try to reconnect database connection
+        try {
+          if (this.campaignEngine.testConnection) {
+            await this.campaignEngine.testConnection();
+            console.log('Database connection restored for campaign scheduler');
+          }
+        } catch (reconnectError) {
+          console.log('Failed to restore database connection for campaign scheduler:', reconnectError);
+        }
       } finally {
         this.isRunning = false;
       }
@@ -51,8 +61,13 @@ export class CampaignScheduler {
   }
 
   stop(): void {
-    cron.destroy();
-   console.log('Campaign scheduler stopped');
+    if (this.cronJob) {
+      this.cronJob.destroy();
+      this.cronJob = null;
+    }
+    this.isRunning = false;
+    CampaignScheduler.started = false;
+    console.log('Campaign scheduler stopped');
   }
 
   // Manual trigger for testing
