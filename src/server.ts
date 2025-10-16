@@ -5,7 +5,7 @@ import cors from 'cors';
 import { pgPool, testConnection } from './config/database';
 import { connectMongo, ensureDefaultTemplates } from './config/mongo';
 import { logger } from './utils/logger';
-import { initializeTrialRoutes } from './routes/trialRoutes';
+import { initializeTrialRoutes, getTrialController } from './routes/trialRoutes';
 // import trialRoutes from './routes/trialRoutes';
 import { initializeNotificationRoutes } from './routes/notifications';
 // import notificationRoutes from './routes/notifications';
@@ -14,6 +14,7 @@ import { TrialController } from './controllers/TrialController';
 import { CampaignScheduler } from './jobs/CampaignScheduler';
 import { ExpiryChecker } from './jobs/ExpiryChecker';
 import { CronStateAdvancer } from './jobs/CronStateAdvancer';
+import { JobScheduler } from './jobs/jobScheduler';
 import { initNotification, sendEmail } from './utils/email';
 // import notificationRoutes from './routes/notifications';  
 // import trialRoutes from './routes/trialRoutes';
@@ -74,7 +75,8 @@ const trialRoutes = initializeTrialRoutes(pgPool);
 app.use('/api', trialRoutes);
 
 // Hardwired aliases to ensure welcome trigger is always available
-const trialController = new TrialController(pgPool);
+// Use the same trialController instance from initializeTrialRoutes
+const trialController = getTrialController();
 app.post('/api/internal/trials/:id/welcome', (req, res) => trialController.sendWelcome(req, res));
 app.post('/api/trials/:id/welcome', (req, res) => trialController.sendWelcome(req, res));
 
@@ -127,8 +129,7 @@ app.get('/api/internal/_debug/routes', (req, res) => {
   res.json({ success: true, routes });
 });
 
-app.use('/api', notificationRoutes);
-app.use('/api', trialRoutes);
+// (routers already mounted above)
 
 // Temporary direct test endpoints to validate routing
 app.get('/api/internal/send-email/test', async (req, res) => {
@@ -189,6 +190,8 @@ app.post('/api/internal/campaign-scheduler/trigger', async (req, res) => {
   res.status(500).json({ success: false, error: (e as any)?.message || 'Failed to trigger CampaignScheduler' });
   }
 });
+
+const jobScheduler = new JobScheduler(pgPool);
 
 // Error handling middleware
 app.use((error: Error, req: express.Request, res: express.Response, next: express.NextFunction) => {
@@ -275,6 +278,22 @@ async function startServer() {
     expiryChecker = new ExpiryChecker(pgPool);
     stateAdvancer = new CronStateAdvancer(pgPool);
 
+    // Initialize trial campaign service
+    const { TrialCampaignService } = await import('./services/TrialCampaignService');
+    const { EmailService } = await import('./services/EmailService');
+    const emailService = new EmailService();
+    const trialCampaignService = new TrialCampaignService(pgPool, emailService);
+    
+    // Run trial campaigns immediately on startup
+    trialCampaignService.runDailyCampaigns();
+    
+    // Schedule daily trial campaign runs (every 24 hours)
+    setInterval(() => {
+      trialCampaignService.runDailyCampaigns();
+    }, 24 * 60 * 60 * 1000); // 24 hours
+    
+    console.log('Trial campaign service started (daily)');
+
     // Log test mode and start scheduled jobs
     const testMode = String(process.env.CAMPAIGN_TEST_MODE || 'false') === 'true';
     console.log(`Campaign test mode: ${testMode}`);
@@ -285,10 +304,7 @@ async function startServer() {
     // Start Express server
     app.listen(PORT, async () => {
       console.log(`Trial Management Service running on port ${PORT}`);
-      console.log(`Trial Management Service running on port ${PORT}`);
       console.log(`Health check: http://localhost:${PORT}/health`);
-      console.log(`Health check: http://localhost:${PORT}/health`);
-      console.log(`API endpoints: http://localhost:${PORT}/api`);
       console.log(`API endpoints: http://localhost:${PORT}/api`);
 
       // Verify connectivity to OMS Backend (health or proxy path)
@@ -318,12 +334,20 @@ async function startServer() {
         logger.warn(`Mongo connection/templates seed failed: ${e?.message || e}`);
       }
     });
+    jobScheduler.startAll();
 
   } catch (error) {
     console.log('Failed to start server:', error);
     process.exit(1);
   }
 }
+
+process.on('SIGTERM', () => {
+  console.log('SIGTERM received, shutting down gracefully...');
+  jobScheduler.stopAll();
+  pgPool.end();
+  process.exit(0);
+});
 
 // Graceful shutdown
 process.on('SIGTERM', () => {

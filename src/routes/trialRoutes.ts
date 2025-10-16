@@ -12,6 +12,10 @@ export function initializeTrialRoutes(db: Pool): Router {
   return router;
 }
 
+export function getTrialController(): TrialController {
+  return trialController;
+}
+
 // Basic UUID v4 validator for route params
 function validateUuidParam(paramName: string) {
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -53,6 +57,9 @@ router.get('/trials/status/expiring', (req, res) => trialController.getExpiringT
 router.get('/trials/analytics', (req, res) => trialController.getTrialAnalytics(req, res));
 router.get('/trials/customer/:customerId', validateUuidParam('customerId'), (req, res) => trialController.getTrialByCustomerId(req, res));
 router.get('/trials/:id/workflow', validateUuidParam('id'), (req, res) => trialController.getWorkflow(req, res));
+router.get('/trials/:id/history', validateUuidParam('id'), (req, res) => trialController.getTrialHistory(req, res));
+router.post('/trials/:id/workflow/transition', validateUuidParam('id'), (req, res) => trialController.transitionWorkflow(req, res));
+router.post('/trials/:id/campaigns/execute', validateUuidParam('id'), (req, res) => trialController.executeCampaign(req, res));
 router.get('/trials/:id', validateUuidParam('id'), (req, res) => trialController.getTrialById(req, res));
 // Per-order campaign summary
 router.get('/trials/order/:orderId/campaigns/summary', validateUuidParam('orderId'), (req, res) => trialController.getCampaignSummaryByOrder(req, res));
@@ -63,6 +70,7 @@ router.post('/trials/:id/cancel', validateUuidParam('id'), (req, res) => trialCo
 
 // Internal endpoints for OMS Backend integration
 router.post('/internal/trials', (req, res) => trialController.createTrialInternal(req, res));
+router.put('/internal/trials/:id', validateUuidParam('id'), (req, res) => trialController.updateTrialInternal(req, res));
 router.post('/internal/trials/:id/usage', validateUuidParam('id'), (req, res) => trialController.recordUsageInternal(req, res));
 router.post('/internal/trials/:id/login', validateUuidParam('id'), (req, res) => trialController.recordLoginInternal(req, res));
 router.post('/internal/trials/:id/transition', validateUuidParam('id'), (req, res) => trialController.transition(req, res));

@@ -5,7 +5,7 @@ import { AnalyticsService } from '../services/AnalyticsService.ts';
 import { CampaignEngine } from '../services/CampaignEngine.ts';
 import { TrialStatus } from '../models/TrialCustomer.ts';
 import { logger } from '../utils/logger.ts';
-import { getNextStates } from '../workflows/trialWorkflows.ts';
+import { getNextStates, canTransition } from '../workflows/trialWorkflows.ts';
 
 export class TrialController {
   private trialService: TrialManagementService;
@@ -81,7 +81,7 @@ export class TrialController {
   async executeCampaignForDayInternal(req: Request, res: Response): Promise<void> {
     try {
       const day = Number((req.params as any).day);
-      if (!day || ![7, 14, 21, 28].includes(day)) {
+      if (!day || ![1, 3, 7, 14, 21, 28].includes(day)) {
         res.status(400).json({ success: false, error: 'day must be one of 7,14,21,28' });
         return;
       }
@@ -177,7 +177,7 @@ export class TrialController {
   async previewEligibleForDay(req: Request, res: Response): Promise<void> {
     try {
       const day = Number((req.params as any).day);
-      if (!day || ![7, 14, 21, 28].includes(day)) {
+      if (!day || ![1, 3, 7, 14, 21, 28].includes(day)) {
         res.status(400).json({ success: false, error: 'day must be one of 7,14,21,28' });
         return;
       }
@@ -253,7 +253,7 @@ export class TrialController {
   // Internal endpoints for OMS Backend integration
   async createTrialInternal(req: Request, res: Response): Promise<void> {
     try {
-      const { customerId, orderId, email, phone } = req.body;
+      const { customerId, orderId, email, phone, serviceType, metadata } = req.body;
 
       if (!customerId || !email || !phone) {
         res.status(400).json({ 
@@ -263,11 +263,18 @@ export class TrialController {
         return;
       }
 
+      console.log(`[TrialController] Creating trial for customer ${customerId} with service type: ${serviceType}`);
+
       const trial = await this.trialService.createTrialCustomer({
         customerId,
         orderId: orderId ?? null,
         email,
-        phone
+        phone,
+        serviceType: serviceType || 'Fiber', // Pass service type to trial creation
+        metadata: {
+          ...metadata,
+          serviceType: serviceType || 'Fiber'
+        }
       });
 
       res.status(201).json({
@@ -277,6 +284,35 @@ export class TrialController {
     } catch (error: any) {
       const msg = error?.message || 'Internal error';
       console.log('Error creating trial customer:', error);
+      res.status(500).json({ 
+        success: false, 
+        error: msg
+      });
+    }
+  }
+
+  async updateTrialInternal(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { metadata } = req.body;
+
+      if (!metadata) {
+        res.status(400).json({ 
+          success: false, 
+          error: 'metadata is required' 
+        });
+        return;
+      }
+
+      const trial = await this.trialService.updateTrialMetadata(id, metadata);
+
+      res.json({
+        success: true,
+        data: trial
+      });
+    } catch (error: any) {
+      const msg = error?.message || 'Internal error';
+      console.log('Error updating trial customer:', error);
       res.status(500).json({ 
         success: false, 
         error: msg
@@ -354,19 +390,279 @@ export class TrialController {
         res.status(404).json({ success: false, error: 'Trial customer not found' });
         return;
       }
+      
+      // Map trial status to workflow state
+      // First check if we have order data with current_state
+      let currentState = 'trial_order_created';
+      
+      // Check if trial has order_data with current_state (from main backend)
+      // First check metadata.orderData (from updateTrialMetadata)
+      if (trial.metadata && (trial.metadata as any).orderData && (trial.metadata as any).orderData.current_state) {
+        currentState = (trial.metadata as any).orderData.current_state;
+        console.log(`[TrialController] Using metadata.orderData current_state: ${currentState}`);
+      } else if ((trial as any).order_data && (trial as any).order_data.current_state) {
+        currentState = (trial as any).order_data.current_state;
+        console.log(`[TrialController] Using order current_state: ${currentState}`);
+      } else if (trial.status) {
+        // Fallback to trial status if no order data
+        const status = trial.status.toString().toLowerCase();
+        switch (status) {
+          case 'active':
+            // Check if this is a newly created trial (within last 5 minutes)
+            const createdAt = new Date((trial as any).created_at || trial.createdAt);
+            const now = new Date();
+            const minutesSinceCreation = (now.getTime() - createdAt.getTime()) / (1000 * 60);
+            
+            if (minutesSinceCreation < 5) {
+              currentState = 'trial_order_created';
+            } else {
+              // For existing trials, check their actual state
+              currentState = 'trial_order_created'; // Always start from beginning
+            }
+            break;
+          case 'converted':
+            currentState = 'trial_converted';
+            break;
+          case 'cancelled':
+            currentState = 'trial_cancelled';
+            break;
+          case 'expired':
+            currentState = 'trial_expired';
+            break;
+          case 'expiring':
+            currentState = 'trial_expiring';
+            break;
+          default:
+            currentState = 'trial_order_created';
+        }
+        console.log(`[TrialController] Using trial status fallback: ${currentState}`);
+      }
+      
+      // Get service type from trial metadata or order data
+      const serviceType = (trial.metadata && trial.metadata.serviceType) ||
+                         (trial as any).service_type || 
+                         (trial as any).serviceType || 
+                         ((trial as any).order_data && (trial as any).order_data.service_details?.serviceType) ||
+                         ((trial as any).order_data && (trial as any).order_data.service_details?.service_type) ||
+                         // Check if we have order data with service type
+                         ((trial as any).order_data && (trial as any).order_data.serviceType) ||
+                         ((trial as any).order_data && (trial as any).order_data.service_type) ||
+                         'Fiber'; // Default fallback
+      
+      console.log(`[TrialController] Full trial object for debugging:`, JSON.stringify(trial, null, 2));
+      console.log(`[TrialController] Service type detection for trial ${id}:`, {
+        trial_service_type: (trial as any).service_type,
+        trial_serviceType: (trial as any).serviceType,
+        metadata_serviceType: trial.metadata?.serviceType,
+        order_serviceType: (trial as any).order_data?.service_details?.serviceType,
+        order_data_keys: (trial as any).order_data ? Object.keys((trial as any).order_data) : 'no order_data',
+        metadata_keys: trial.metadata ? Object.keys(trial.metadata) : 'no metadata',
+        final_serviceType: serviceType
+      });
+      
+      console.log(`[TrialController] Calling getNextStates with currentState: "${currentState}", serviceType: "${serviceType}"`);
+      const nextStates = getNextStates(currentState as any, serviceType);
+      console.log(`[TrialController] getNextStates returned:`, nextStates);
+      
+      // Calculate days remaining
+      const trialStartDate = new Date((trial as any).trial_start_date || (trial as any).created_at || trial.createdAt);
+      const trialEndDate = new Date((trial as any).trial_end_date || new Date(trialStartDate.getTime() + 28 * 24 * 60 * 60 * 1000));
+      const now = new Date();
+      const daysRemaining = Math.max(0, Math.ceil((trialEndDate.getTime() - now.getTime()) / (1000 * 60 * 60 * 24)));
+      
+      // Determine engagement level based on trial activity
+      let engagement = 'COLD';
+      if ((trial as any).engagement_score && (trial as any).engagement_score > 0.7) {
+        engagement = 'HOT';
+      } else if ((trial as any).engagement_score && (trial as any).engagement_score > 0.4) {
+        engagement = 'WARM';
+      }
+      
+      // Get campaign executions for this trial
+      const campaignExecutions = await this.campaignEngine.getCampaignExecutionsByTrialId(id);
+      
+      res.json({ 
+        success: true, 
+        data: { 
+          currentState, 
+          nextStates,
+          daysRemaining,
+          engagement,
+          serviceType: serviceType || 'fiber', // Default to fiber for backward compatibility
+          campaignExecutions: campaignExecutions || []
+        } 
+      });
+    } catch (error) {
+      console.log('Error fetching trial workflow:', error);
+      res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+  }
+
+  // Manual workflow transition
+  async transitionWorkflow(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { toState } = req.body;
+      
+      if (!toState) {
+        res.status(400).json({ success: false, error: 'toState is required' });
+        return;
+      }
+
+      const trial = await this.trialService.getTrialById(id);
+      if (!trial) {
+        res.status(404).json({ success: false, error: 'Trial customer not found' });
+        return;
+      }
+
       const currentState = (trial.status || 'ACTIVE')
         .toString()
-        .toLowerCase() // map to workflow naming
+        .toLowerCase()
         .replace('converted', 'trial_converted')
         .replace('cancelled', 'trial_cancelled')
         .replace('expired', 'trial_expired')
         .replace('expiring', 'trial_expiring')
         .replace('active', 'trial_active');
-      const nextStates = getNextStates(currentState as any);
-      res.json({ success: true, data: { currentState, nextStates } });
+
+      // Check if transition is valid
+      if (!canTransition(currentState as any, toState)) {
+        res.status(400).json({ 
+          success: false, 
+          error: `Invalid transition from ${currentState} to ${toState}` 
+        });
+        return;
+      }
+
+      // Update trial status based on the new state
+      let newStatus = toState.replace('trial_', '').toUpperCase();
+      if (newStatus === 'EXPIRING') newStatus = 'ACTIVE'; // Keep as active during expiring phase
+      
+      await this.trialService.updateTrialStatus(id, newStatus);
+      
+      console.log(`Manual workflow transition: ${currentState} → ${toState} for trial ${id}`);
+      
+      res.json({ 
+        success: true, 
+        data: { 
+          fromState: currentState, 
+          toState, 
+          message: `Successfully transitioned from ${currentState} to ${toState}` 
+        } 
+      });
     } catch (error) {
-      console.log('Error fetching trial workflow:', error);
+      console.log('Error transitioning workflow:', error);
       res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+  }
+
+  // Manual campaign execution
+  async executeCampaign(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { campaignType, manual } = req.body;
+      
+      console.log(`[TrialController] Manual campaign execution for trial ${id}, type: ${campaignType}`);
+      
+      // Get trial customer record
+      const trial = await this.trialService.getTrialById(id);
+      if (!trial) {
+        res.status(404).json({ success: false, error: 'Trial not found' });
+        return;
+      }
+      
+      // Execute campaign based on type
+      let campaignResult;
+      if (campaignType === 'welcome') {
+        campaignResult = await this.campaignEngine.executeWelcomeCampaign(id);
+      } else if (campaignType === 'conversion') {
+        campaignResult = await this.campaignEngine.executeConversionCampaign(id);
+      } else {
+        res.status(400).json({ success: false, error: 'Invalid campaign type. Use "welcome" or "conversion"' });
+        return;
+      }
+      
+      res.json({
+        success: true,
+        data: {
+          campaignType,
+          executed: true,
+          result: campaignResult
+        }
+      });
+    } catch (error) {
+      console.log('Error executing manual campaign:', error);
+      res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+  }
+
+  // Get trial history timeline
+  async getTrialHistory(req: Request, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      
+      // Get trial customer record
+      const trial = await this.trialService.getTrialById(id);
+      if (!trial) {
+        res.status(404).json({ success: false, error: 'Trial not found' });
+        return;
+      }
+      
+      // Get campaign executions for this trial
+      const campaignExecutions = await this.trialService.getCampaignExecutionsByTrialId(id);
+      
+      // Create a history timeline
+      const history = [
+        {
+          id: 'trial_created',
+          timestamp: trial.created_at,
+          event: 'Trial Created',
+          description: 'Trial customer account created',
+          status: 'completed'
+        },
+        {
+          id: 'trial_started',
+          timestamp: trial.trial_start_date,
+          event: 'Trial Started',
+          description: '30-day trial period began',
+          status: 'completed'
+        }
+      ];
+      
+      // Add campaign execution events
+      campaignExecutions.forEach(exec => {
+        history.push({
+          id: `campaign_${exec.campaign_day}`,
+          timestamp: exec.sent_at || exec.created_at,
+          event: `Day ${exec.campaign_day} Campaign`,
+          description: `${exec.campaign_name} - ${exec.status}`,
+          status: exec.status === 'SENT' ? 'completed' : exec.status === 'FAILED' ? 'failed' : 'pending'
+        });
+      });
+      
+      // Add trial end event if applicable
+      if (trial.status === 'EXPIRED' || trial.status === 'CONVERTED') {
+        history.push({
+          id: 'trial_ended',
+          timestamp: trial.trial_end_date,
+          event: trial.status === 'CONVERTED' ? 'Trial Converted' : 'Trial Expired',
+          description: trial.status === 'CONVERTED' ? 'Customer converted to paid plan' : 'Trial period expired',
+          status: 'completed'
+        });
+      }
+      
+      // Sort by timestamp
+      history.sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      
+      res.json({
+        success: true,
+        data: {
+          trialId: id,
+          history
+        }
+      });
+    } catch (error) {
+      console.error('Failed to get trial history:', error);
+      res.status(500).json({ success: false, error: 'Failed to get trial history' });
     }
   }
 
