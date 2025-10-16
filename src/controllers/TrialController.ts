@@ -381,16 +381,30 @@ export class TrialController {
     }
   }
 
-  // Workflow: return current state + next states for a trial
-  async getWorkflow(req: Request, res: Response): Promise<void> {
+  // Workflow: return current state + next states for a trial by order ID
+  async getWorkflowByOrder(req: Request, res: Response): Promise<void> {
     try {
-      const { id } = req.params;
-      const trial = await this.trialService.getTrialById(id);
+      const { orderId } = req.params;
+      console.log(`[TrialController] Getting workflow for order: ${orderId}`);
+      
+      // Find trial by order ID
+      const trial = await this.trialService.getTrialByOrderId(orderId);
       if (!trial) {
-        res.status(404).json({ success: false, error: 'Trial customer not found' });
+        res.status(404).json({ success: false, error: 'Trial customer not found for this order' });
         return;
       }
       
+      // Use the same logic as getWorkflow but with the found trial
+      await this.getWorkflowForTrial(trial, res);
+    } catch (error) {
+      console.log('Error fetching trial workflow by order:', error);
+      res.status(500).json({ success: false, error: 'Internal server error' });
+    }
+  }
+
+  // Common workflow logic for both getWorkflow and getWorkflowByOrder
+  private async getWorkflowForTrial(trial: any, res: Response): Promise<void> {
+    try {
       // Map trial status to workflow state
       // First check if we have order data with current_state
       let currentState = 'trial_order_created';
@@ -438,19 +452,11 @@ export class TrialController {
         console.log(`[TrialController] Using trial status fallback: ${currentState}`);
       }
       
-      // Get service type from trial metadata or order data
-      const serviceType = (trial.metadata && trial.metadata.serviceType) ||
-                         (trial as any).service_type || 
-                         (trial as any).serviceType || 
-                         ((trial as any).order_data && (trial as any).order_data.service_details?.serviceType) ||
-                         ((trial as any).order_data && (trial as any).order_data.service_details?.service_type) ||
-                         // Check if we have order data with service type
-                         ((trial as any).order_data && (trial as any).order_data.serviceType) ||
-                         ((trial as any).order_data && (trial as any).order_data.service_type) ||
-                         'Fiber'; // Default fallback
+      // For simplicity, we only support fiber trials now
+      const serviceType = 'Fiber';
       
       console.log(`[TrialController] Full trial object for debugging:`, JSON.stringify(trial, null, 2));
-      console.log(`[TrialController] Service type detection for trial ${id}:`, {
+      console.log(`[TrialController] Service type detection for trial ${trial.id}:`, {
         trial_service_type: (trial as any).service_type,
         trial_serviceType: (trial as any).serviceType,
         metadata_serviceType: trial.metadata?.serviceType,
@@ -463,6 +469,51 @@ export class TrialController {
       console.log(`[TrialController] Calling getNextStates with currentState: "${currentState}", serviceType: "${serviceType}"`);
       const nextStates = getNextStates(currentState as any, serviceType);
       console.log(`[TrialController] getNextStates returned:`, nextStates);
+      
+      // Ensure we have valid nextStates - if empty, provide fallback based on current state
+      let validNextStates = nextStates && nextStates.length > 0 ? nextStates : [];
+      
+      if (validNextStates.length === 0) {
+        console.log(`[TrialController] No nextStates returned, providing fallback based on currentState: ${currentState}`);
+        switch (currentState) {
+          case 'trial_order_created':
+            validNextStates = serviceType.toLowerCase() === 'wireless' 
+              ? ['trial_device_shipping', 'trial_cancelled']
+              : ['trial_fno_provisioning', 'trial_cancelled'];
+            break;
+          case 'trial_fno_provisioning':
+            validNextStates = ['trial_installation_pending', 'trial_cancelled'];
+            break;
+          case 'trial_installation_pending':
+            validNextStates = ['trial_installation_scheduled', 'trial_cancelled'];
+            break;
+          case 'trial_installation_scheduled':
+            validNextStates = ['trial_active', 'trial_cancelled'];
+            break;
+          case 'trial_device_shipping':
+            validNextStates = ['trial_device_delivered', 'trial_cancelled'];
+            break;
+          case 'trial_device_delivered':
+            validNextStates = ['trial_self_install', 'trial_cancelled'];
+            break;
+          case 'trial_self_install':
+            validNextStates = ['trial_active', 'trial_cancelled'];
+            break;
+          case 'trial_active':
+            validNextStates = ['trial_engaged', 'trial_converted', 'trial_cancelled'];
+            break;
+          case 'trial_engaged':
+            validNextStates = ['trial_expiring', 'trial_converted', 'trial_cancelled'];
+            break;
+          case 'trial_expiring':
+            validNextStates = ['trial_converted', 'trial_cancelled'];
+            break;
+          default:
+            validNextStates = ['trial_converted', 'trial_cancelled'];
+        }
+      }
+      
+      console.log(`[TrialController] Final validNextStates:`, validNextStates);
       
       // Calculate days remaining
       const trialStartDate = new Date((trial as any).trial_start_date || (trial as any).created_at || trial.createdAt);
@@ -479,13 +530,13 @@ export class TrialController {
       }
       
       // Get campaign executions for this trial
-      const campaignExecutions = await this.campaignEngine.getCampaignExecutionsByTrialId(id);
+      const campaignExecutions = await this.campaignEngine.getCampaignExecutionsByTrialId(trial.id);
       
       res.json({ 
         success: true, 
         data: { 
           currentState, 
-          nextStates,
+          nextStates: validNextStates,
           daysRemaining,
           engagement,
           serviceType: serviceType || 'fiber', // Default to fiber for backward compatibility

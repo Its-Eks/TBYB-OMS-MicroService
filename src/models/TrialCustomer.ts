@@ -119,6 +119,17 @@ export class TrialCustomer {
     return this.mapRowToTrialCustomer(result.rows[0]);
   }
 
+  async findByOrderId(orderId: string): Promise<TrialCustomerAttributes | null> {
+    const query = 'SELECT * FROM trial_customers WHERE order_id = $1';
+    const result = await this.db.query(query, [orderId]);
+    
+    if (result.rows.length === 0) {
+      return null;
+    }
+    
+    return this.mapRowToTrialCustomer(result.rows[0]);
+  }
+
   async findByStatus(status: TrialStatus): Promise<TrialCustomerAttributes[]> {
     const query = 'SELECT * FROM trial_customers WHERE status = $1 ORDER BY created_at DESC';
     const result = await this.db.query(query, [status]);

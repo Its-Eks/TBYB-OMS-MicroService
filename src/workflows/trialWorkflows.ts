@@ -1,14 +1,10 @@
 // trialWorkflows.ts
 export type TrialWorkflowState = 
   | 'trial_order_created'
-  // Fiber-specific states
+  // Fiber-specific states only
   | 'trial_fno_provisioning'
   | 'trial_installation_pending'
   | 'trial_installation_scheduled'
-  // Wireless-specific states
-  | 'trial_device_shipping'
-  | 'trial_device_delivered'
-  | 'trial_self_install'
   // Common states
   | 'trial_active'
   | 'trial_engaged'
@@ -35,9 +31,6 @@ export const trialWorkflowDefinition: {
     'trial_fno_provisioning',
     'trial_installation_pending',
     'trial_installation_scheduled',
-    'trial_device_shipping',
-    'trial_device_delivered',
-    'trial_self_install',
     'trial_active',
     'trial_engaged',
     'trial_expiring',
@@ -150,45 +143,35 @@ export function getNextStates(current: TrialWorkflowState, serviceType?: string)
   let transitions = trialWorkflowDefinition.transitions.filter(t => t.from === current);
   console.log(`[MICROSERVICE WORKFLOW] Found ${transitions.length} transitions for current state "${current}":`, transitions.map(t => `${t.from} -> ${t.to}`));
   
-  // Filter by service type if provided
-  if (serviceType) {
-    const serviceTypeLower = serviceType.toLowerCase();
-    console.log(`[MICROSERVICE WORKFLOW] Filtering for service type: "${serviceTypeLower}"`);
-    
-    if (serviceTypeLower === 'fiber') {
-      // Only show fiber-specific transitions (FNO and installation related)
-      transitions = transitions.filter(t => 
-        t.from.includes('fno') || 
-        t.from.includes('installation') ||
-        t.to.includes('fno') || 
-        t.to.includes('installation') ||
-        // Include common states that apply to both
-        t.from === 'trial_order_created' ||
-        t.to === 'trial_active' ||
-        t.to === 'trial_engaged' ||
-        t.to === 'trial_converted' ||
-        t.to === 'trial_cancelled'
-      );
-    } else if (serviceTypeLower === 'wireless') {
-      // Only show wireless-specific transitions (device and self-install related)
-      transitions = transitions.filter(t => 
-        t.from.includes('device') || 
-        t.from.includes('self_install') ||
-        t.to.includes('device') || 
-        t.to.includes('self_install') ||
-        // Include common states that apply to both
-        t.from === 'trial_order_created' ||
-        t.to === 'trial_active' ||
-        t.to === 'trial_engaged' ||
-        t.to === 'trial_converted' ||
-        t.to === 'trial_cancelled'
-      );
-    }
-    console.log(`[MICROSERVICE WORKFLOW] After filtering for "${serviceTypeLower}": ${transitions.length} transitions:`, transitions.map(t => `${t.from} -> ${t.to}`));
-  }
+  // For simplicity, we only support fiber trials now
+  // No filtering needed - all transitions are fiber-related
   
   const result = transitions.map(t => t.to);
   console.log(`[MICROSERVICE WORKFLOW] Final result:`, result);
+  
+  // If no transitions found, provide fallback based on current state
+  if (result.length === 0) {
+    console.log(`[MICROSERVICE WORKFLOW] No transitions found, providing fallback for state: ${current}`);
+    switch (current) {
+      case 'trial_order_created':
+        return ['trial_fno_provisioning', 'trial_cancelled'];
+      case 'trial_fno_provisioning':
+        return ['trial_installation_pending', 'trial_cancelled'];
+      case 'trial_installation_pending':
+        return ['trial_installation_scheduled', 'trial_cancelled'];
+      case 'trial_installation_scheduled':
+        return ['trial_active', 'trial_cancelled'];
+      case 'trial_active':
+        return ['trial_engaged', 'trial_converted', 'trial_cancelled'];
+      case 'trial_engaged':
+        return ['trial_expiring', 'trial_converted', 'trial_cancelled'];
+      case 'trial_expiring':
+        return ['trial_converted', 'trial_cancelled'];
+      default:
+        return ['trial_converted', 'trial_cancelled'];
+    }
+  }
+  
   return result;
 }
 

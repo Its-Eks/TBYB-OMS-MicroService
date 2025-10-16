@@ -12,6 +12,7 @@ export function initializeTrialRoutes(db: Pool): Router {
   return router;
 }
 
+// Export the router directly as well
 export function getTrialController(): TrialController {
   return trialController;
 }
@@ -56,7 +57,8 @@ router.get('/trials/status/active', (req, res) => trialController.getActiveTrial
 router.get('/trials/status/expiring', (req, res) => trialController.getExpiringTrials(req, res));
 router.get('/trials/analytics', (req, res) => trialController.getTrialAnalytics(req, res));
 router.get('/trials/customer/:customerId', validateUuidParam('customerId'), (req, res) => trialController.getTrialByCustomerId(req, res));
-router.get('/trials/:id/workflow', validateUuidParam('id'), (req, res) => trialController.getWorkflow(req, res));
+router.get('/trials/workflow/by-order/:orderId', validateUuidParam('orderId'), (req, res) => trialController.getWorkflowByOrder(req, res));
+// Removed: router.get('/trials/:id/workflow', validateUuidParam('id'), (req, res) => trialController.getWorkflow(req, res));
 router.get('/trials/:id/history', validateUuidParam('id'), (req, res) => trialController.getTrialHistory(req, res));
 router.post('/trials/:id/workflow/transition', validateUuidParam('id'), (req, res) => trialController.transitionWorkflow(req, res));
 router.post('/trials/:id/campaigns/execute', validateUuidParam('id'), (req, res) => trialController.executeCampaign(req, res));
@@ -84,6 +86,4 @@ router.post('/internal/trials/:id/simulate-state', validateUuidParam('id'), (req
 router.post('/internal/campaigns/execute', (req, res) => trialController.executeDailyCampaignsInternal(req, res));
 router.post('/internal/campaigns/execute/:day', (req, res) => trialController.executeCampaignForDayInternal(req, res));
 router.get('/internal/campaigns/preview/:day', (req, res) => trialController.previewEligibleForDay(req, res));
-
-export default router;
 

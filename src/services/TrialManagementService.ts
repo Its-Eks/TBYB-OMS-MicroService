@@ -77,6 +77,10 @@ export class TrialManagementService {
     return await this.trialCustomer.findByCustomerId(customerId);
   }
 
+  async getTrialByOrderId(orderId: string): Promise<TrialCustomerAttributes | null> {
+    return await this.trialCustomer.findByOrderId(orderId);
+  }
+
   async getTrialsByStatus(status: TrialStatus): Promise<TrialCustomerAttributes[]> {
     return await this.trialCustomer.findByStatus(status);
   }
